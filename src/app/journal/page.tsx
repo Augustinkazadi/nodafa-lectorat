@@ -413,6 +413,7 @@ export default function JournalPage() {
     const q = search.toLowerCase();
     return (
       (p.content || "").toLowerCase().includes(q) ||
+      (p.title || "").toLowerCase().includes(q) ||
       `${p.author?.prenom || ""} ${p.author?.nom || ""}`.toLowerCase().includes(q) ||
       (p.mediaName || "").toLowerCase().includes(q)
     );
@@ -625,11 +626,16 @@ export default function JournalPage() {
         {filteredPosts.map((post: any) => {
           const isPost = post.feedType === "POST";
           const isLive = post.feedType === "ADMIN_LIVE";
+          const isBirthday = post.feedType === "BIRTHDAY";
           const hasLiked = post.likes?.some((like: any) => like.userId === userId);
           const isMyPost = post.author?.id === userId || post.author?.prenom === firstName;
           const mediaUrl = post.mediaUrl || post.image;
           const mediaType = post.mediaType || (post.image ? "IMAGE" : null);
-          const imageList = isPost ? postImageList(post) : mediaType === "IMAGE" && mediaUrl ? [mediaUrl] : [];
+          const imageList = isPost
+            ? postImageList(post)
+            : !isBirthday && mediaType === "IMAGE" && mediaUrl
+              ? [mediaUrl]
+              : [];
 
           const isHighlighted = isPost && highlightedPostId === post.id;
 
@@ -643,7 +649,15 @@ export default function JournalPage() {
                 overflow: "hidden",
                 scrollMarginTop: 88,
                 outline: isHighlighted ? "2px solid var(--link)" : undefined,
-                boxShadow: isHighlighted ? "0 0 0 4px rgba(24,119,242,0.22)" : cardStyle.boxShadow,
+                boxShadow: isHighlighted
+                  ? "0 0 0 4px rgba(24,119,242,0.22)"
+                  : isBirthday
+                    ? "0 10px 28px rgba(180, 83, 9, 0.18)"
+                    : cardStyle.boxShadow,
+                border: isBirthday ? "1px solid rgba(245, 158, 11, 0.45)" : cardStyle.border,
+                background: isBirthday
+                  ? "linear-gradient(165deg, color-mix(in srgb, #fff7ed 88%, var(--bg-elevated)), var(--bg-elevated))"
+                  : cardStyle.background,
                 transition: "box-shadow 0.3s ease, outline 0.3s ease",
               }}
             >
@@ -673,8 +687,14 @@ export default function JournalPage() {
                       <div>
                         <div style={{ fontWeight: 600, fontSize: 15 }}>
                           {post.author?.prenom} {post.author?.nom}
-                          <span style={{ color: isLive ? "#f02849" : "var(--link)", marginLeft: 6, fontSize: 13 }}>
-                            {isLive ? "EN DIRECT" : "Officiel"}
+                          <span
+                            style={{
+                              color: isLive ? "#f02849" : isBirthday ? "#b45309" : "var(--link)",
+                              marginLeft: 6,
+                              fontSize: 13,
+                            }}
+                          >
+                            {isLive ? "EN DIRECT" : isBirthday ? "Anniversaire" : "Officiel"}
                           </span>
                         </div>
                         <div style={{ color: "var(--muted-2)", fontSize: 13 }}>{formatDateTime(post.createdAt)} · Public</div>
@@ -737,8 +757,68 @@ export default function JournalPage() {
                 )}
               </div>
 
+              {isBirthday && (
+                <div style={{ padding: "4px 16px 14px", display: "grid", gap: 14, justifyItems: "center", textAlign: "center" }}>
+                  <div
+                    style={{
+                      width: "100%",
+                      borderRadius: 14,
+                      padding: "14px 12px",
+                      background: "linear-gradient(135deg, rgba(251, 191, 36, 0.22), rgba(244, 114, 182, 0.12))",
+                      border: "1px solid rgba(245, 158, 11, 0.35)",
+                    }}
+                  >
+                    <div style={{ fontSize: 28, marginBottom: 6 }}>✨ 🎂 ✨</div>
+                    <div style={{ fontFamily: "var(--font-display)", fontSize: 20, fontWeight: 800, color: "var(--ink)" }}>
+                      {post.title || "Joyeux anniversaire"}
+                    </div>
+                  </div>
+                  {mediaUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setPhotoViewer({ images: [mediaUrl], index: 0 })}
+                      title="Agrandir la photo"
+                      style={{ border: "none", background: "transparent", padding: 0, cursor: "zoom-in" }}
+                    >
+                      <img
+                        src={mediaUrl}
+                        alt=""
+                        style={{
+                          width: 120,
+                          height: 120,
+                          borderRadius: "50%",
+                          objectFit: "cover",
+                          border: "3px solid rgba(245, 158, 11, 0.65)",
+                          boxShadow: "0 8px 24px rgba(180, 83, 9, 0.25)",
+                          display: "block",
+                        }}
+                      />
+                    </button>
+                  )}
+                  {post.birthdayUserId && (
+                    <a
+                      href={`/profil?id=${post.birthdayUserId}`}
+                      style={{ color: "#b45309", fontWeight: 700, fontSize: 13, textDecoration: "none" }}
+                    >
+                      Voir le profil →
+                    </a>
+                  )}
+                </div>
+              )}
+
               {post.content && (
-                <div style={{ padding: "0 16px 12px", fontSize: 15, lineHeight: 1.45, whiteSpace: "pre-wrap" }}>{post.content}</div>
+                <div
+                  style={{
+                    padding: "0 16px 16px",
+                    fontSize: 15,
+                    lineHeight: 1.55,
+                    whiteSpace: "pre-wrap",
+                    textAlign: isBirthday ? "center" : "left",
+                    fontFamily: isBirthday ? "var(--font-display), Georgia, serif" : undefined,
+                  }}
+                >
+                  {post.content}
+                </div>
               )}
 
               {post.feedType === "ADMIN_READING" && (

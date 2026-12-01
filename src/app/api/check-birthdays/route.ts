@@ -22,6 +22,7 @@ async function run(req: Request) {
   const result = await syncBirthdayNotifications(new Date());
   return NextResponse.json({
     message: "Anniversaires synchronisés",
+    journalBirthdayPosts: result.todayCount,
     ...result,
   });
 }

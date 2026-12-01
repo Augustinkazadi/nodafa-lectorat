@@ -6,6 +6,7 @@ import { saveUploadedFile } from "@/lib/upload";
 import { liveEventLabel } from "@/lib/liveEvents";
 import { findReadingByIso, getOrSyncTodayReading } from "@/lib/aelf";
 import { dateAtMidnight, dateKey } from "@/lib/datetime";
+import { getTodayBirthdayFeedItems } from "@/lib/birthdays";
 
 export async function GET() {
   try {
@@ -100,7 +101,15 @@ export async function GET() {
       comments: [],
     }));
 
-    const megaFeed = [...formattedPosts, ...formattedReadings, ...formattedLives].sort(
+    // Messages d’anniversaire : visibles uniquement le jour J (Kinshasa)
+    let birthdayItems: Awaited<ReturnType<typeof getTodayBirthdayFeedItems>> = [];
+    try {
+      birthdayItems = await getTodayBirthdayFeedItems();
+    } catch {
+      birthdayItems = [];
+    }
+
+    const megaFeed = [...formattedPosts, ...formattedReadings, ...formattedLives, ...birthdayItems].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
 

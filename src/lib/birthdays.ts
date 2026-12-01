@@ -1,17 +1,24 @@
 import { prisma } from "@/lib/prisma";
+import { dateAtMidnight, dateKey } from "@/lib/datetime";
 
 export type BirthdayPerson = {
   id: number;
   prenom: string;
   nom: string;
   dateNaissance: Date;
+  photo?: string | null;
 };
 
 function startOfDay(d: Date) {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate());
 }
 
-/** Semaine calendaire lundi → dimanche */
+/** Jour / mois de naissance (date-only stockée en UTC). */
+function birthMonthDay(birth: Date) {
+  return { month: birth.getUTCMonth(), day: birth.getUTCDate() };
+}
+
+/** Semaine calendaire lundi → dimanche (fuseau serveur, pour la notif hebdo). */
 export function getCurrentWeekRange(now = new Date()) {
   const day = now.getDay(); // 0 dimanche
   const diffToMonday = day === 0 ? -6 : 1 - day;
@@ -24,7 +31,8 @@ export function getCurrentWeekRange(now = new Date()) {
 }
 
 export function anniversaryOnYear(birth: Date, year: number) {
-  return new Date(year, birth.getMonth(), birth.getDate());
+  const { month, day } = birthMonthDay(birth);
+  return new Date(year, month, day);
 }
 
 export function formatNames(people: BirthdayPerson[]) {
@@ -40,16 +48,14 @@ export function weekDedupeKey(now = new Date()) {
 }
 
 export function dayDedupeKey(now = new Date()) {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `birthday-day-${y}-${m}-${d}`;
+  const iso = dateKey(now);
+  return `birthday-day-${iso}`;
 }
 
 export async function loadBirthdayPeople(): Promise<BirthdayPerson[]> {
   const users = await prisma.user.findMany({
     where: { isActive: true, dateNaissance: { not: null } },
-    select: { id: true, prenom: true, nom: true, dateNaissance: true },
+    select: { id: true, prenom: true, nom: true, dateNaissance: true, photo: true },
   });
   return users.filter((u): u is BirthdayPerson => Boolean(u.dateNaissance));
 }
@@ -59,16 +65,89 @@ export function peopleWithBirthdayThisWeek(people: BirthdayPerson[], now = new D
   const year = now.getFullYear();
   return people.filter((p) => {
     const anni = anniversaryOnYear(p.dateNaissance, year);
-    // Gère le cas année suivante si on est fin décembre
     const anniNext = anniversaryOnYear(p.dateNaissance, year + 1);
     return (anni >= monday && anni <= sunday) || (anniNext >= monday && anniNext <= sunday);
   });
 }
 
+/** Anniversaires du jour selon le calendrier Kinshasa. */
 export function peopleWithBirthdayToday(people: BirthdayPerson[], now = new Date()) {
-  const m = now.getMonth();
-  const d = now.getDate();
-  return people.filter((p) => p.dateNaissance.getMonth() === m && p.dateNaissance.getDate() === d);
+  const iso = dateKey(now);
+  const [, mm, dd] = iso.split("-").map(Number);
+  const month = mm - 1;
+  return people.filter((p) => {
+    const { month: bm, day: bd } = birthMonthDay(p.dateNaissance);
+    return bm === month && bd === dd;
+  });
+}
+
+/** Beau texte publié dans le journal le jour J uniquement. */
+export function buildBirthdayJournalMessage(person: BirthdayPerson) {
+  const name = `${person.prenom} ${person.nom}`.trim();
+  return [
+    `🎂 Joyeux anniversaire, ${name} !`,
+    ``,
+    `Aujourd’hui, toute la famille du Lectorat Notre-Dame de Fatima`,
+    `s’unit pour célébrer ta vie et rendre grâce à Dieu pour toi.`,
+    ``,
+    `Que le Seigneur te bénisse abondamment :`,
+    `santé du corps, paix du cœur, joie durable, sagesse et protection.`,
+    `Qu’Il ouvre devant toi des chemins de lumière,`,
+    `et qu’Il t’entoure de Sa grâce chaque jour de cette nouvelle année.`,
+    ``,
+    `« Que le Seigneur te bénisse et te garde ;`,
+    `que le Seigneur fasse briller sur toi Son visage et t’accorde Sa grâce. »`,
+    `(Nb 6, 24-25)`,
+    ``,
+    `Chers lecteurs, lectrices et amis :`,
+    `laissez un mot ici et souhaitez-lui toutes les merveilles du monde —`,
+    `amour, réussite, bonheur, sérénité et mille bénédictions ! 🌟🙏`,
+    ``,
+    `Avec toute notre affection 💛`,
+  ].join("\n");
+}
+
+export type BirthdayFeedItem = {
+  id: string;
+  feedType: "BIRTHDAY";
+  content: string;
+  title: string;
+  birthdayUserId: number;
+  image: string | null;
+  mediaUrl: string | null;
+  mediaType: "IMAGE" | null;
+  createdAt: Date;
+  author: { prenom: string; nom: string; photo: string | null };
+  likes: [];
+  comments: [];
+};
+
+/** Cartes journal visibles uniquement le jour de l’anniversaire (Kinshasa). */
+export async function getTodayBirthdayFeedItems(now = new Date()): Promise<BirthdayFeedItem[]> {
+  const people = await loadBirthdayPeople();
+  const todayPeople = peopleWithBirthdayToday(people, now);
+  if (!todayPeople.length) return [];
+
+  const todayIso = dateKey(now);
+  const createdAt = dateAtMidnight(todayIso);
+
+  return todayPeople.map((p) => {
+    const fullName = `${p.prenom} ${p.nom}`.trim();
+    return {
+      id: `birthday_${p.id}_${todayIso}`,
+      feedType: "BIRTHDAY" as const,
+      content: buildBirthdayJournalMessage(p),
+      title: `Joyeux anniversaire — ${fullName}`,
+      birthdayUserId: p.id,
+      image: p.photo || null,
+      mediaUrl: p.photo || null,
+      mediaType: p.photo ? ("IMAGE" as const) : null,
+      createdAt,
+      author: { prenom: "Paroisse Notre Dame de Fatima", nom: "", photo: null },
+      likes: [],
+      comments: [],
+    };
+  });
 }
 
 async function notifyAllUsers(payload: {
@@ -104,6 +183,7 @@ async function notifyAllUsers(payload: {
   return created;
 }
 
+/** Notifications inchangées (semaine + jour J). */
 export async function syncBirthdayNotifications(now = new Date()) {
   const people = await loadBirthdayPeople();
   const weekPeople = peopleWithBirthdayThisWeek(people, now);
