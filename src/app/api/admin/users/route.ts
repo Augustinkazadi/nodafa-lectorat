@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
+import bcrypt from "bcryptjs";
 import { authOptions } from "../../auth/[...nextauth]/route";
 import { prisma } from "@/lib/prisma";
 
@@ -66,6 +67,19 @@ export async function PUT(req: Request) {
     }
     if (typeof body.isActive === "boolean") data.isActive = body.isActive;
 
+    const rawPassword = typeof body.password === "string" ? body.password.trim() : "";
+    const restoreAccess = body.restoreAccess === true;
+    if (rawPassword) {
+      if (rawPassword.length < 6) {
+        return NextResponse.json({ message: "Le mot de passe doit contenir au moins 6 caractères" }, { status: 400 });
+      }
+      data.password = await bcrypt.hash(rawPassword, 10);
+    }
+    // Restaurer = réactiver le compte (+ MDP si fourni)
+    if (restoreAccess) {
+      data.isActive = true;
+    }
+
     if (!Object.keys(data).length) {
       return NextResponse.json({ message: "Aucune modification" }, { status: 400 });
     }
@@ -101,7 +115,11 @@ export async function PUT(req: Request) {
       },
     });
 
-    return NextResponse.json(updated);
+    return NextResponse.json({
+      ...updated,
+      passwordReset: Boolean(rawPassword),
+      restored: restoreAccess || data.isActive === true,
+    });
   } catch (error) {
     console.error(error);
     return NextResponse.json({ message: "Erreur serveur" }, { status: 500 });

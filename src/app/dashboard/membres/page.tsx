@@ -4,6 +4,13 @@ import { useEffect, useMemo, useState } from "react";
 import { useSession } from "next-auth/react";
 import AdminShell from "@/components/AdminShell";
 
+function generateTempPassword() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+  let out = "";
+  for (let i = 0; i < 10; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  return out;
+}
+
 export default function AdminMembresPage() {
   const { data: session } = useSession();
   const myId = parseInt((session?.user as any)?.id || "0", 10);
@@ -13,6 +20,12 @@ export default function AdminMembresPage() {
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("");
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [pwdModal, setPwdModal] = useState<{
+    user: any;
+    password: string;
+    restoreAccess: boolean;
+    done?: boolean;
+  } | null>(null);
 
   const load = async () => {
     const res = await fetch("/api/admin/users");
@@ -47,10 +60,11 @@ export default function AdminMembresPage() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setStatus("❌ " + (data.message || "Erreur"));
-        return;
+        return null;
       }
       setStatus(successMsg || "✅ Mis à jour");
       await load();
+      return data;
     } finally {
       setBusyId(null);
     }
@@ -73,11 +87,52 @@ export default function AdminMembresPage() {
     await updateUser(u.id, { role }, `✅ ${u.prenom} est maintenant ${labels[role] || role}`);
   };
 
+  const openPasswordModal = (u: any, restoreAccess = false) => {
+    setPwdModal({
+      user: u,
+      password: generateTempPassword(),
+      restoreAccess: restoreAccess || !u.isActive,
+      done: false,
+    });
+  };
+
+  const submitPasswordReset = async () => {
+    if (!pwdModal) return;
+    const pwd = pwdModal.password.trim();
+    if (pwd.length < 6) {
+      setStatus("❌ Mot de passe trop court (min. 6 caractères)");
+      return;
+    }
+    const data = await updateUser(
+      pwdModal.user.id,
+      {
+        password: pwd,
+        restoreAccess: pwdModal.restoreAccess,
+      },
+      pwdModal.restoreAccess
+        ? `✅ Accès restauré et mot de passe mis à jour pour ${pwdModal.user.prenom}`
+        : `✅ Mot de passe réinitialisé pour ${pwdModal.user.prenom}`
+    );
+    if (data) {
+      setPwdModal({ ...pwdModal, done: true });
+    }
+  };
+
+  const copyPassword = async () => {
+    if (!pwdModal?.password) return;
+    try {
+      await navigator.clipboard.writeText(pwdModal.password);
+      setStatus("✅ Mot de passe temporaire copié");
+    } catch {
+      setStatus("⚠️ Copiez le mot de passe manuellement");
+    }
+  };
+
   return (
     <AdminShell>
       <h1 style={{ margin: "0 0 8px", fontFamily: "var(--font-display)", fontSize: 30 }}>Membres</h1>
       <p style={{ margin: "0 0 16px", color: "var(--muted)" }}>
-        Gérez les rôles (Admin, Lecteur, Visiteur) et l&apos;accès des membres.
+        Gérez les rôles, l&apos;accès et les mots de passe (réinitialisation si oubli).
       </p>
 
       <div className="admin-panel">
@@ -101,6 +156,7 @@ export default function AdminMembresPage() {
                   <th>Rôle</th>
                   <th>Présence</th>
                   <th>Compte</th>
+                  <th>Mot de passe</th>
                 </tr>
               </thead>
               <tbody>
@@ -167,6 +223,32 @@ export default function AdminMembresPage() {
                           </button>
                         </div>
                       </td>
+                      <td>
+                        <div className="admin-actions" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
+                          <button
+                            type="button"
+                            className="nodafa-btn nodafa-btn-ghost"
+                            style={{ padding: "8px 12px" }}
+                            disabled={busy}
+                            onClick={() => openPasswordModal(u, false)}
+                            title="Définir un nouveau mot de passe temporaire"
+                          >
+                            Réinit. MDP
+                          </button>
+                          {!u.isActive && (
+                            <button
+                              type="button"
+                              className="nodafa-btn nodafa-btn-primary"
+                              style={{ padding: "8px 12px", background: "#0f766e" }}
+                              disabled={busy}
+                              onClick={() => openPasswordModal(u, true)}
+                              title="Réactiver le compte et définir un nouveau mot de passe"
+                            >
+                              Restaurer accès
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   );
                 })}
@@ -176,6 +258,142 @@ export default function AdminMembresPage() {
         )}
         {!loading && filtered.length === 0 && <p>Aucun membre trouvé.</p>}
       </div>
+
+      {pwdModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Réinitialiser le mot de passe"
+          onClick={() => !busyId && setPwdModal(null)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 400,
+            background: "rgba(15,23,42,0.55)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "min(440px, 100%)",
+              background: "var(--bg-elevated)",
+              color: "var(--ink)",
+              borderRadius: 16,
+              border: "1px solid var(--line)",
+              boxShadow: "0 20px 50px rgba(15,23,42,0.28)",
+              padding: 20,
+            }}
+          >
+            <h3 style={{ margin: "0 0 6px", fontFamily: "var(--font-display)" }}>
+              {pwdModal.done ? "Mot de passe mis à jour" : "Réinitialiser le mot de passe"}
+            </h3>
+            <p style={{ margin: "0 0 14px", color: "var(--muted)", fontSize: 14 }}>
+              {pwdModal.user.prenom} {pwdModal.user.nom} · {pwdModal.user.email}
+            </p>
+
+            {pwdModal.done ? (
+              <>
+                <p style={{ margin: "0 0 10px", fontSize: 14 }}>
+                  Communiquez ce mot de passe temporaire à la personne (par téléphone ou en privé), puis demandez-lui de le
+                  changer après connexion.
+                </p>
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 8,
+                    alignItems: "center",
+                    background: "var(--bg-soft)",
+                    border: "1px solid var(--line)",
+                    borderRadius: 12,
+                    padding: "12px 14px",
+                    marginBottom: 14,
+                  }}
+                >
+                  <code style={{ flex: 1, fontSize: 16, fontWeight: 800, letterSpacing: 0.5 }}>{pwdModal.password}</code>
+                  <button type="button" className="nodafa-btn nodafa-btn-ghost" style={{ padding: "8px 12px" }} onClick={copyPassword}>
+                    Copier
+                  </button>
+                </div>
+                <button type="button" className="nodafa-btn nodafa-btn-primary" style={{ width: "100%" }} onClick={() => setPwdModal(null)}>
+                  Fermer
+                </button>
+              </>
+            ) : (
+              <>
+                <label style={{ display: "block", fontWeight: 700, fontSize: 13, marginBottom: 6 }}>
+                  Nouveau mot de passe temporaire
+                </label>
+                <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+                  <input
+                    type="text"
+                    value={pwdModal.password}
+                    onChange={(e) => setPwdModal({ ...pwdModal, password: e.target.value })}
+                    style={{
+                      flex: 1,
+                      padding: "12px 14px",
+                      borderRadius: 12,
+                      border: "1px solid var(--line)",
+                      background: "var(--bg)",
+                      color: "var(--ink)",
+                      fontWeight: 700,
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="nodafa-btn nodafa-btn-ghost"
+                    style={{ padding: "8px 12px" }}
+                    onClick={() => setPwdModal({ ...pwdModal, password: generateTempPassword() })}
+                  >
+                    Générer
+                  </button>
+                </div>
+
+                <label
+                  style={{
+                    display: "flex",
+                    gap: 10,
+                    alignItems: "center",
+                    marginBottom: 16,
+                    fontSize: 14,
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={pwdModal.restoreAccess}
+                    onChange={(e) => setPwdModal({ ...pwdModal, restoreAccess: e.target.checked })}
+                  />
+                  Restaurer l&apos;accès (réactiver le compte)
+                </label>
+
+                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="nodafa-btn nodafa-btn-ghost"
+                    style={{ padding: "10px 14px" }}
+                    disabled={busyId === pwdModal.user.id}
+                    onClick={() => setPwdModal(null)}
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="button"
+                    className="nodafa-btn nodafa-btn-primary"
+                    style={{ padding: "10px 14px", background: "#0f766e" }}
+                    disabled={busyId === pwdModal.user.id}
+                    onClick={submitPasswordReset}
+                  >
+                    {busyId === pwdModal.user.id ? "Enregistrement..." : "Enregistrer"}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </AdminShell>
   );
 }
