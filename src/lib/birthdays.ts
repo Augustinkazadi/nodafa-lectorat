@@ -6,7 +6,7 @@ export type BirthdayPerson = {
   prenom: string;
   nom: string;
   dateNaissance: Date;
-  photo?: string | null;
+  photo: string | null;
 };
 
 function startOfDay(d: Date) {
@@ -57,7 +57,15 @@ export async function loadBirthdayPeople(): Promise<BirthdayPerson[]> {
     where: { isActive: true, dateNaissance: { not: null } },
     select: { id: true, prenom: true, nom: true, dateNaissance: true, photo: true },
   });
-  return users.filter((u): u is BirthdayPerson => Boolean(u.dateNaissance));
+  return users
+    .filter((u) => u.dateNaissance != null)
+    .map((u) => ({
+      id: u.id,
+      prenom: u.prenom,
+      nom: u.nom,
+      dateNaissance: u.dateNaissance as Date,
+      photo: u.photo ?? null,
+    }));
 }
 
 export function peopleWithBirthdayThisWeek(people: BirthdayPerson[], now = new Date()) {
