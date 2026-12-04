@@ -619,6 +619,7 @@ export default function LectureDuJourPage() {
               text={selected.secondReading}
               emptyLabel="Pas de 2ᵉ lecture (messe de semaine)."
             />
+            <ReadingBlock title="Psaume" text={selected.psalm} emptyLabel="Psaume non disponible" />
             <ReadingBlock title="Évangile" text={selected.gospel} accent emptyLabel="Évangile non disponible" />
 
             <div style={{ marginTop: 16, marginBottom: 8, fontSize: 12, color: "var(--muted)" }}>

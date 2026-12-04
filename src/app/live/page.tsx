@@ -1,12 +1,20 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import AppNavbar from "@/components/AppNavbar";
 import PlatformLiveRoom, { type PlatformLiveRoomHandle } from "@/components/PlatformLiveRoom";
 import { LIVE_EVENT_TYPES, liveEventLabel } from "@/lib/liveEvents";
+
+export default function LivePage() {
+  return (
+    <Suspense fallback={<div style={{ padding: 50, textAlign: "center", color: "var(--muted)" }}>Chargement du direct…</div>}>
+      <LivePageInner />
+    </Suspense>
+  );
+}
 
 type LiveItem = {
   id: number;
@@ -23,9 +31,10 @@ type LiveItem = {
   comments?: any[];
 };
 
-export default function LivePage() {
+function LivePageInner() {
   const { data: session, status } = useSession();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const roomRef = useRef<PlatformLiveRoomHandle>(null);
   const commentsEndRef = useRef<HTMLDivElement>(null);
 
@@ -47,6 +56,13 @@ export default function LivePage() {
   }, [status, router]);
 
   useEffect(() => {
+    const raw = searchParams.get("replay");
+    if (!raw) return;
+    const id = parseInt(raw, 10);
+    if (!Number.isNaN(id)) setReplayId(id);
+  }, [searchParams]);
+
+  useEffect(() => {
     if (status !== "authenticated") return;
     loadLives();
     fetch("/api/unread-count")
@@ -63,8 +79,11 @@ export default function LivePage() {
 
   const active = lives.find((l) => l.isActive);
   const past = lives.filter((l) => !l.isActive).slice(0, 20);
-  const watchingReplay = !active && replayId ? lives.find((l) => l.id === replayId) : null;
-  const focusLive = active || watchingReplay;
+  // Rediffusion prioritaire si demandée (même si un autre live est actif ailleurs)
+  const watchingReplay = replayId
+    ? lives.find((l) => l.id === replayId && l.replayUrl && !l.isActive) || null
+    : null;
+  const focusLive = watchingReplay || active;
 
   useEffect(() => {
     commentsEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -161,7 +180,7 @@ export default function LivePage() {
     return <div style={{ padding: 50, textAlign: "center", color: "var(--muted)" }}>Chargement du direct…</div>;
   }
 
-  const immersive = !!(active?.roomName || watchingReplay?.replayUrl);
+  const immersive = !!(watchingReplay?.replayUrl || active?.roomName);
 
   return (
     <div
@@ -202,7 +221,46 @@ export default function LivePage() {
           </div>
         )}
 
-        {active?.roomName ? (
+        {watchingReplay?.replayUrl ? (
+          <section style={theaterCard}>
+            <div style={{ position: "relative", aspectRatio: "16 / 9", background: "#000" }}>
+              <video
+                src={watchingReplay.replayUrl}
+                controls
+                playsInline
+                autoPlay
+                style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain", background: "#000" }}
+              />
+              <div style={{ position: "absolute", top: 12, left: 12, display: "flex", gap: 8 }}>
+                <span style={{ ...liveBadge, background: "#334155" }}>REDIF</span>
+                <span style={typeBadge}>{liveEventLabel(watchingReplay.eventType)}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setReplayId(null);
+                  router.replace("/live");
+                }}
+                style={{ position: "absolute", top: 12, right: 12, ...ghostBtnDark }}
+              >
+                Fermer
+              </button>
+            </div>
+            <LiveEngagement
+              live={watchingReplay}
+              commentText={commentText}
+              setCommentText={setCommentText}
+              onLike={() => toggleLike(watchingReplay.id)}
+              onComment={() => sendComment(watchingReplay.id)}
+              userPhoto={session?.user?.image}
+              userName={session?.user?.name || "U"}
+              commentsEndRef={commentsEndRef}
+              description={watchingReplay.description}
+              eventType={watchingReplay.eventType}
+              heading={watchingReplay.title}
+            />
+          </section>
+        ) : active?.roomName ? (
           <section style={theaterCard}>
             <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 0 }}>
               <div style={{ position: "relative" }}>
@@ -244,42 +302,6 @@ export default function LivePage() {
                 eventType={active.eventType}
               />
             </div>
-          </section>
-        ) : watchingReplay?.replayUrl ? (
-          <section style={theaterCard}>
-            <div style={{ position: "relative", aspectRatio: "16 / 9", background: "#000" }}>
-              <video
-                src={watchingReplay.replayUrl}
-                controls
-                playsInline
-                autoPlay
-                style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain", background: "#000" }}
-              />
-              <div style={{ position: "absolute", top: 12, left: 12, display: "flex", gap: 8 }}>
-                <span style={{ ...liveBadge, background: "#334155" }}>REDIF</span>
-                <span style={typeBadge}>{liveEventLabel(watchingReplay.eventType)}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setReplayId(null)}
-                style={{ position: "absolute", top: 12, right: 12, ...ghostBtnDark }}
-              >
-                Fermer
-              </button>
-            </div>
-            <LiveEngagement
-              live={watchingReplay}
-              commentText={commentText}
-              setCommentText={setCommentText}
-              onLike={() => toggleLike(watchingReplay.id)}
-              onComment={() => sendComment(watchingReplay.id)}
-              userPhoto={session?.user?.image}
-              userName={session?.user?.name || "U"}
-              commentsEndRef={commentsEndRef}
-              description={watchingReplay.description}
-              eventType={watchingReplay.eventType}
-              heading={watchingReplay.title}
-            />
           </section>
         ) : (
           <section
@@ -352,6 +374,7 @@ export default function LivePage() {
                         type="button"
                         onClick={() => {
                           setReplayId(live.id);
+                          router.replace(`/live?replay=${live.id}`);
                           window.scrollTo({ top: 0, behavior: "smooth" });
                         }}
                         style={dangerBtn}
@@ -499,26 +522,55 @@ function LiveEngagement({
         <div ref={commentsEndRef} />
       </div>
 
-      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+      <div
+        style={{
+          display: "flex",
+          gap: 8,
+          alignItems: "center",
+          position: "sticky",
+          bottom: 0,
+          paddingTop: 4,
+          paddingBottom: "max(4px, env(safe-area-inset-bottom))",
+          background: "#111827",
+        }}
+      >
         <Avatar src={userPhoto} name={userName} size={34} />
         <input
           value={commentText}
           onChange={(e) => setCommentText(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && onComment()}
-          placeholder="Commenter l’événement…"
+          placeholder="Commenter…"
           style={{
             flex: 1,
+            minWidth: 0,
             border: "1px solid rgba(255,255,255,0.12)",
             background: "rgba(0,0,0,0.35)",
             color: "#f8fafc",
             borderRadius: 999,
-            padding: "11px 16px",
+            padding: "12px 14px",
             outline: "none",
             font: "inherit",
+            fontSize: 16,
           }}
         />
-        <button type="button" onClick={onComment} disabled={!commentText.trim()} style={{ ...dangerBtn, borderRadius: 999, padding: "11px 16px" }}>
-          Envoyer
+        <button
+          type="button"
+          onClick={onComment}
+          disabled={!commentText.trim()}
+          aria-label="Envoyer le commentaire"
+          style={{
+            ...dangerBtn,
+            borderRadius: "50%",
+            width: 48,
+            height: 48,
+            padding: 0,
+            flexShrink: 0,
+            fontSize: 20,
+            opacity: commentText.trim() ? 1 : 0.55,
+            boxShadow: "0 4px 14px rgba(220,38,38,0.45)",
+          }}
+        >
+          ➤
         </button>
       </div>
     </div>

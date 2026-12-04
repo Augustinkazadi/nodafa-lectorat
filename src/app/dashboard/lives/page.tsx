@@ -44,11 +44,11 @@ export default function AdminLivesPage() {
     }
   };
 
-  const toggle = async (id: number, isActive: boolean) => {
+  const stop = async (id: number) => {
     await fetch("/api/lives", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, isActive }),
+      body: JSON.stringify({ id, isActive: false }),
     });
     load();
   };
@@ -126,10 +126,32 @@ export default function AdminLivesPage() {
                     </td>
                     <td>
                       <div className="admin-actions">
-                        <button type="button" className="nodafa-btn nodafa-btn-ghost" style={{ padding: "8px 12px" }} onClick={() => toggle(live.id, !live.isActive)}>
-                          {live.isActive ? "Arrêter" : "Relancer"}
-                        </button>
-                        <button type="button" className="nodafa-btn nodafa-btn-ghost" style={{ padding: "8px 12px", color: "var(--danger)" }} onClick={() => remove(live.id)}>
+                        {live.isActive ? (
+                          <button
+                            type="button"
+                            className="nodafa-btn nodafa-btn-ghost"
+                            style={{ padding: "8px 12px" }}
+                            onClick={() => stop(live.id)}
+                          >
+                            Arrêter
+                          </button>
+                        ) : live.replayUrl ? (
+                          <Link
+                            href={`/live?replay=${live.id}`}
+                            className="nodafa-btn nodafa-btn-ghost"
+                            style={{ padding: "8px 12px", textDecoration: "none", display: "inline-flex" }}
+                          >
+                            Voir rediffusion
+                          </Link>
+                        ) : (
+                          <span style={{ color: "var(--muted)", fontSize: 12 }}>Pas de vidéo</span>
+                        )}
+                        <button
+                          type="button"
+                          className="nodafa-btn nodafa-btn-ghost"
+                          style={{ padding: "8px 12px", color: "var(--danger)" }}
+                          onClick={() => remove(live.id)}
+                        >
                           Supprimer
                         </button>
                       </div>

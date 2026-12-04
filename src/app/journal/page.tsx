@@ -829,6 +829,7 @@ export default function JournalPage() {
                     text={post.secondReading}
                     emptyLabel="Pas de 2ᵉ lecture aujourd’hui (messe de semaine)"
                   />
+                  <ReadingSection title="Psaume" text={post.psalm} emptyLabel="Psaume non disponible" />
                   <ReadingSection title="Évangile" text={post.gospel} accent emptyLabel="Évangile non disponible" />
                   <a href="/lecture-du-jour" style={{ color: "var(--brand)", fontWeight: 700, fontSize: 13, textDecoration: "none" }}>
                     Lire les textes complets →

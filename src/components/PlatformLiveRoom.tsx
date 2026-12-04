@@ -57,48 +57,84 @@ function loadPeerScript(): Promise<void> {
   });
 }
 
-async function getBroadcastStream(facingMode: "environment" | "user") {
-  const audio = {
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: true,
-    channelCount: 1,
-  };
+const AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+  channelCount: 1,
+};
 
-  const tryConstraints = async (video: MediaTrackConstraints) => {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio, video });
-    const track = stream.getVideoTracks()[0];
-    if (track) {
-      try {
-        // hint navigateur : privilégier fluidité du mouvement (live)
-        (track as any).contentHint = "motion";
-      } catch {
-        /* ignore */
-      }
-    }
-    return stream;
-  };
-
-  try {
-    return await tryConstraints({
-      facingMode: { ideal: facingMode },
-      width: { ideal: 1920, min: 640 },
-      height: { ideal: 1080, min: 360 },
-      frameRate: { ideal: 30, max: 30 },
-      aspectRatio: { ideal: 16 / 9 },
-    });
-  } catch {
+function tagMotionTrack(stream: MediaStream) {
+  const track = stream.getVideoTracks()[0];
+  if (track) {
     try {
-      return await tryConstraints({
-        facingMode: { ideal: facingMode },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-        frameRate: { ideal: 30 },
-      });
+      (track as any).contentHint = "motion";
     } catch {
-      return navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+      /* ignore */
     }
   }
+  return stream;
+}
+
+async function getBroadcastStream(facingMode: "environment" | "user", opts?: { videoOnly?: boolean }) {
+  const audio: boolean | MediaTrackConstraints = opts?.videoOnly ? false : AUDIO_CONSTRAINTS;
+
+  const attempts: MediaTrackConstraints[] = [
+    {
+      facingMode: { exact: facingMode },
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      frameRate: { ideal: 30 },
+    },
+    {
+      facingMode: { ideal: facingMode },
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      frameRate: { ideal: 30 },
+    },
+    {
+      facingMode,
+      width: { ideal: 640 },
+      height: { ideal: 480 },
+    },
+  ];
+
+  let lastError: unknown;
+  for (const video of attempts) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio, video });
+      return tagMotionTrack(stream);
+    } catch (e) {
+      lastError = e;
+    }
+  }
+
+  // Dernier recours : choisir un deviceId via enumerateDevices
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter((d) => d.kind === "videoinput");
+    const preferFront = facingMode === "user";
+    const match =
+      cams.find((d) => {
+        const label = (d.label || "").toLowerCase();
+        return preferFront
+          ? label.includes("front") || label.includes("user") || label.includes("facing")
+          : label.includes("back") || label.includes("rear") || label.includes("environment");
+      }) || (preferFront ? cams[0] : cams[cams.length - 1] || cams[0]);
+
+    if (match?.deviceId) {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio,
+        video: { deviceId: { exact: match.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      });
+      return tagMotionTrack(stream);
+    }
+  } catch (e) {
+    lastError = e;
+  }
+
+  if (opts?.videoOnly) throw lastError || new Error("Caméra indisponible");
+  return tagMotionTrack(await navigator.mediaDevices.getUserMedia({ audio: true, video: true }));
 }
 
 /** Pousse un débit vidéo raisonnable vers les spectateurs (qualité type réseau social). */
@@ -392,31 +428,89 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
   const switchCamera = async () => {
     if (!isPublisher || !streamRef.current) return;
     const next = facing === "environment" ? "user" : "environment";
+    const stream = streamRef.current;
+    const oldVideo = stream.getVideoTracks()[0];
+
     try {
       setStatus(next === "environment" ? "Caméra arrière…" : "Caméra avant…");
-      const fresh = await getBroadcastStream(next);
-      const stream = streamRef.current;
-      const oldVideo = stream.getVideoTracks()[0];
-      const newVideo = fresh.getVideoTracks()[0];
-      if (oldVideo && newVideo) {
-        stream.removeTrack(oldVideo);
-        stream.addTrack(newVideo);
-        oldVideo.stop();
-        fresh.getAudioTracks().forEach((t) => t.stop());
-      } else {
-        attachLocal(fresh);
-        startRecording(fresh);
+      setError("");
+
+      // 1) Essai sans recréer le flux (certains navigateurs le permettent)
+      if (oldVideo) {
+        try {
+          await oldVideo.applyConstraints({ facingMode: { exact: next } });
+          setFacing(next);
+          setCamOn(true);
+          setStatus("Vous êtes en direct");
+          return;
+        } catch {
+          try {
+            await oldVideo.applyConstraints({ facingMode: { ideal: next } });
+            setFacing(next);
+            setCamOn(true);
+            setStatus("Vous êtes en direct");
+            return;
+          } catch {
+            /* continue */
+          }
+        }
       }
-      replaceOutgoingTracks(streamRef.current!);
+
+      // 2) Sur mobile : libérer l’ancienne caméra AVANT d’ouvrir la nouvelle
+      if (oldVideo) {
+        try {
+          stream.removeTrack(oldVideo);
+        } catch {
+          /* ignore */
+        }
+        oldVideo.stop();
+      }
+
+      const fresh = await getBroadcastStream(next, { videoOnly: true });
+      const newVideo = fresh.getVideoTracks()[0];
+      if (!newVideo) throw new Error("Aucune piste vidéo");
+
+      stream.addTrack(newVideo);
+      fresh.getAudioTracks().forEach((t) => t.stop());
+
+      replaceOutgoingTracks(stream);
       if (videoRef.current) {
-        videoRef.current.srcObject = streamRef.current;
+        videoRef.current.srcObject = stream;
+        // Miroir pour la caméra selfie
+        videoRef.current.style.transform = next === "user" ? "scaleX(-1)" : "none";
         videoRef.current.play().catch(() => null);
       }
+
+      // Relancer l’enregistrement sur le flux mis à jour si besoin
+      try {
+        if (recorderRef.current && recorderRef.current.state !== "inactive") {
+          /* on garde le recorder existant branché sur le même MediaStream */
+        }
+      } catch {
+        /* ignore */
+      }
+
       setFacing(next);
       setCamOn(true);
       setStatus("Vous êtes en direct");
     } catch {
-      setError("Impossible de changer de caméra sur cet appareil.");
+      // 3) Dernier recours : tout redémarrer (caméra + micro)
+      try {
+        stream.getTracks().forEach((t) => t.stop());
+        const full = await getBroadcastStream(next);
+        attachLocal(full);
+        replaceOutgoingTracks(full);
+        if (videoRef.current) {
+          videoRef.current.style.transform = next === "user" ? "scaleX(-1)" : "none";
+        }
+        setFacing(next);
+        setCamOn(true);
+        setMicOn(true);
+        setStatus("Vous êtes en direct");
+      } catch {
+        setError("Impossible de changer de caméra. Autorisez Caméra dans le navigateur, puis réessayez.");
+        setStatus("Diffusion en cours");
+      }
     }
   };
 
@@ -449,6 +543,7 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
           ref={videoRef}
           autoPlay
           playsInline
+          muted={isPublisher}
           controls={false}
           style={{
             position: "absolute",
@@ -458,6 +553,7 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
             objectFit: "cover",
             background: "#000",
             display: "block",
+            transform: isPublisher && facing === "user" ? "scaleX(-1)" : undefined,
           }}
         />
 
