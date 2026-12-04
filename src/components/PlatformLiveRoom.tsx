@@ -14,6 +14,10 @@ type Props = {
   height?: number | string;
   record?: boolean;
   title?: string;
+  /** Diffuseur : quelqu’un vient de rejoindre */
+  onViewerJoin?: (info: { name: string }) => void;
+  /** Double-tap / cœur (likes type TikTok) */
+  onLikePulse?: () => void;
 };
 
 type PeerInstance = {
@@ -76,68 +80,93 @@ function tagMotionTrack(stream: MediaStream) {
   return stream;
 }
 
-async function getBroadcastStream(facingMode: "environment" | "user", opts?: { videoOnly?: boolean }) {
-  const audio: boolean | MediaTrackConstraints = opts?.videoOnly ? false : AUDIO_CONSTRAINTS;
+async function pickCameraDeviceId(facingMode: "environment" | "user") {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter((d) => d.kind === "videoinput" && d.deviceId);
+    if (!cams.length) return null;
+    const preferFront = facingMode === "user";
+    const byLabel = cams.find((d) => {
+      const label = (d.label || "").toLowerCase();
+      if (preferFront) {
+        return (
+          label.includes("front") ||
+          label.includes("user") ||
+          label.includes("facing") ||
+          label.includes("avant") ||
+          label.includes("face")
+        );
+      }
+      return (
+        label.includes("back") ||
+        label.includes("rear") ||
+        label.includes("environment") ||
+        label.includes("arrière") ||
+        label.includes("arriere") ||
+        label.includes("world")
+      );
+    });
+    if (byLabel) return byLabel.deviceId;
+    // Heuristique : souvent index 0 = front, dernier = back (Android)
+    if (cams.length >= 2) return preferFront ? cams[0].deviceId : cams[cams.length - 1].deviceId;
+    return cams[0].deviceId;
+  } catch {
+    return null;
+  }
+}
 
-  const attempts: MediaTrackConstraints[] = [
+/** Ouvre vraiment la caméra avant OU arrière (pas un miroir). */
+async function getBroadcastStream(facingMode: "environment" | "user") {
+  const deviceId = await pickCameraDeviceId(facingMode);
+
+  const attempts: MediaStreamConstraints[] = [];
+  if (deviceId) {
+    attempts.push({
+      audio: AUDIO_CONSTRAINTS,
+      video: {
+        deviceId: { exact: deviceId },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        frameRate: { ideal: 30 },
+      },
+    });
+  }
+  attempts.push(
     {
-      facingMode: { exact: facingMode },
-      width: { ideal: 1280 },
-      height: { ideal: 720 },
-      frameRate: { ideal: 30 },
+      audio: AUDIO_CONSTRAINTS,
+      video: {
+        facingMode: { exact: facingMode },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        frameRate: { ideal: 30 },
+      },
     },
     {
-      facingMode: { ideal: facingMode },
-      width: { ideal: 1280 },
-      height: { ideal: 720 },
-      frameRate: { ideal: 30 },
+      audio: AUDIO_CONSTRAINTS,
+      video: {
+        facingMode: { ideal: facingMode },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
     },
     {
-      facingMode,
-      width: { ideal: 640 },
-      height: { ideal: 480 },
-    },
-  ];
+      audio: AUDIO_CONSTRAINTS,
+      video: { facingMode },
+    }
+  );
 
   let lastError: unknown;
-  for (const video of attempts) {
+  for (const constraints of attempts) {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio, video });
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
       return tagMotionTrack(stream);
     } catch (e) {
       lastError = e;
     }
   }
-
-  // Dernier recours : choisir un deviceId via enumerateDevices
-  try {
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    const cams = devices.filter((d) => d.kind === "videoinput");
-    const preferFront = facingMode === "user";
-    const match =
-      cams.find((d) => {
-        const label = (d.label || "").toLowerCase();
-        return preferFront
-          ? label.includes("front") || label.includes("user") || label.includes("facing")
-          : label.includes("back") || label.includes("rear") || label.includes("environment");
-      }) || (preferFront ? cams[0] : cams[cams.length - 1] || cams[0]);
-
-    if (match?.deviceId) {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio,
-        video: { deviceId: { exact: match.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
-      });
-      return tagMotionTrack(stream);
-    }
-  } catch (e) {
-    lastError = e;
-  }
-
-  if (opts?.videoOnly) throw lastError || new Error("Caméra indisponible");
-  return tagMotionTrack(await navigator.mediaDevices.getUserMedia({ audio: true, video: true }));
+  throw lastError || new Error("Caméra indisponible");
 }
 
-/** Pousse un débit vidéo raisonnable vers les spectateurs (qualité type réseau social). */
 async function boostSenderBitrate(call: any) {
   try {
     const pc: RTCPeerConnection | undefined = call?.peerConnection;
@@ -145,9 +174,7 @@ async function boostSenderBitrate(call: any) {
     for (const sender of pc.getSenders()) {
       if (sender.track?.kind !== "video") continue;
       const params = sender.getParameters();
-      if (!params.encodings || !params.encodings.length) {
-        params.encodings = [{}];
-      }
+      if (!params.encodings || !params.encodings.length) params.encodings = [{}];
       params.encodings = params.encodings.map((enc) => ({
         ...enc,
         maxBitrate: 2_800_000,
@@ -157,7 +184,7 @@ async function boostSenderBitrate(call: any) {
       await sender.setParameters(params);
     }
   } catch {
-    /* certains navigateurs refusent setParameters trop tôt */
+    /* ignore */
   }
 }
 
@@ -170,7 +197,7 @@ function pickRecorderMime() {
 }
 
 const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function PlatformLiveRoom(
-  { roomName, displayName, isPublisher = false, height, record = true, title },
+  { roomName, displayName, isPublisher = false, height, record = true, title, onViewerJoin, onLikePulse },
   ref
 ) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -179,6 +206,13 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
   const callsRef = useRef<any[]>([]);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const switchingRef = useRef(false);
+  const lastTapRef = useRef(0);
+  const onViewerJoinRef = useRef(onViewerJoin);
+  const onLikePulseRef = useRef(onLikePulse);
+  onViewerJoinRef.current = onViewerJoin;
+  onLikePulseRef.current = onLikePulse;
+
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
   const [facing, setFacing] = useState<"environment" | "user">("environment");
@@ -187,6 +221,7 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
   const [viewers, setViewers] = useState(0);
   const [recStatus, setRecStatus] = useState("");
   const [elapsed, setElapsed] = useState(0);
+  const [switching, setSwitching] = useState(false);
   const [status, setStatus] = useState(isPublisher ? "Préparation de la caméra…" : "Connexion à la diffusion…");
   const startedAt = useRef<number>(Date.now());
 
@@ -223,6 +258,8 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
       videoRef.current.srcObject = stream;
       videoRef.current.muted = true;
       videoRef.current.playsInline = true;
+      // Pas de miroir : on veut voir le vrai flux caméra
+      videoRef.current.style.transform = "none";
       videoRef.current.play().catch(() => null);
     }
   }, []);
@@ -305,7 +342,14 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
         if (cancelled || !window.Peer) return;
 
         if (isPublisher) {
-          setStatus("Ouverture de la caméra HD…");
+          setStatus("Ouverture de la caméra arrière…");
+          // Demande d’accès une fois pour obtenir les labels des devices
+          try {
+            const warm = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+            warm.getTracks().forEach((t) => t.stop());
+          } catch {
+            /* ignore */
+          }
           const stream = await getBroadcastStream("environment");
           if (cancelled) {
             stream.getTracks().forEach((t) => t.stop());
@@ -314,7 +358,7 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
           attachLocal(stream);
           startRecording(stream);
           setFacing("environment");
-          setStatus("Vous êtes en direct");
+          setStatus("Vous êtes en direct · caméra arrière");
 
           const peer = new window.Peer(roomName, { debug: 0, config: ICE_CONFIG });
           peerRef.current = peer;
@@ -338,7 +382,8 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
             call.answer(current);
             callsRef.current.push(call);
             setViewers((v) => v + 1);
-            // Bitrate après négociation ICE
+            const name = String(call.metadata?.name || call.metadata?.displayName || "Un membre");
+            onViewerJoinRef.current?.({ name });
             window.setTimeout(() => boostSenderBitrate(call), 800);
             call.on("close", () => {
               callsRef.current = callsRef.current.filter((c) => c !== call);
@@ -356,7 +401,9 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
           const tryWatch = () => {
             if (cancelled) return;
             const empty = new MediaStream();
-            const call = peer.call(roomName, empty);
+            const call = peer.call(roomName, empty, {
+              metadata: { name: displayName, displayName },
+            });
             if (!call) {
               setError("Impossible de rejoindre la diffusion. Réessayez.");
               return;
@@ -367,6 +414,7 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
                 videoRef.current.srcObject = remote;
                 videoRef.current.muted = false;
                 videoRef.current.playsInline = true;
+                videoRef.current.style.transform = "none";
                 videoRef.current.play().catch(() => null);
               }
               setReady(true);
@@ -423,94 +471,76 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
       peerRef.current = null;
       stopStream();
     };
-  }, [roomName, isPublisher, attachLocal, record]);
+  }, [roomName, isPublisher, attachLocal, record, displayName]);
 
+  /** Vrai changement avant ↔ arrière (stop total + nouvelle caméra). */
   const switchCamera = async () => {
-    if (!isPublisher || !streamRef.current) return;
-    const next = facing === "environment" ? "user" : "environment";
-    const stream = streamRef.current;
-    const oldVideo = stream.getVideoTracks()[0];
+    if (!isPublisher || switchingRef.current) return;
+    switchingRef.current = true;
+    setSwitching(true);
+    setError("");
+
+    const next: "environment" | "user" = facing === "environment" ? "user" : "environment";
+    const label = next === "user" ? "avant (selfie)" : "arrière";
+    setStatus(`Changement vers caméra ${label}…`);
+
+    const wasRecording =
+      !!recorderRef.current && recorderRef.current.state !== "inactive" && record;
 
     try {
-      setStatus(next === "environment" ? "Caméra arrière…" : "Caméra avant…");
-      setError("");
-
-      // 1) Essai sans recréer le flux (certains navigateurs le permettent)
-      if (oldVideo) {
-        try {
-          await oldVideo.applyConstraints({ facingMode: { exact: next } });
-          setFacing(next);
-          setCamOn(true);
-          setStatus("Vous êtes en direct");
-          return;
-        } catch {
-          try {
-            await oldVideo.applyConstraints({ facingMode: { ideal: next } });
-            setFacing(next);
-            setCamOn(true);
-            setStatus("Vous êtes en direct");
-            return;
-          } catch {
-            /* continue */
-          }
-        }
-      }
-
-      // 2) Sur mobile : libérer l’ancienne caméra AVANT d’ouvrir la nouvelle
-      if (oldVideo) {
-        try {
-          stream.removeTrack(oldVideo);
-        } catch {
-          /* ignore */
-        }
-        oldVideo.stop();
-      }
-
-      const fresh = await getBroadcastStream(next, { videoOnly: true });
-      const newVideo = fresh.getVideoTracks()[0];
-      if (!newVideo) throw new Error("Aucune piste vidéo");
-
-      stream.addTrack(newVideo);
-      fresh.getAudioTracks().forEach((t) => t.stop());
-
-      replaceOutgoingTracks(stream);
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        // Miroir pour la caméra selfie
-        videoRef.current.style.transform = next === "user" ? "scaleX(-1)" : "none";
-        videoRef.current.play().catch(() => null);
-      }
-
-      // Relancer l’enregistrement sur le flux mis à jour si besoin
+      // 1) Couper complètement l’ancien flux (obligatoire sur beaucoup de téléphones)
       try {
         if (recorderRef.current && recorderRef.current.state !== "inactive") {
-          /* on garde le recorder existant branché sur le même MediaStream */
+          recorderRef.current.stop();
         }
       } catch {
         /* ignore */
       }
+      recorderRef.current = null;
+
+      const old = streamRef.current;
+      old?.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          /* ignore */
+        }
+      });
+      streamRef.current = null;
+      if (videoRef.current) videoRef.current.srcObject = null;
+
+      // 2) Laisse le matériel libérer la caméra
+      await new Promise((r) => setTimeout(r, 350));
+
+      // 3) Ouvre l’autre caméra
+      const fresh = await getBroadcastStream(next);
+      attachLocal(fresh);
+      replaceOutgoingTracks(fresh);
+
+      if (wasRecording) startRecording(fresh);
 
       setFacing(next);
       setCamOn(true);
-      setStatus("Vous êtes en direct");
-    } catch {
-      // 3) Dernier recours : tout redémarrer (caméra + micro)
+      setMicOn(true);
+      setStatus(next === "user" ? "Vous êtes en direct · caméra avant" : "Vous êtes en direct · caméra arrière");
+    } catch (e: any) {
+      console.error(e);
+      setError(
+        `Impossible d’ouvrir la caméra ${label}. Fermez les autres apps caméra, autorisez l’accès, puis réessayez.`
+      );
+      // Tentative de recovery avec l’ancienne orientation
       try {
-        stream.getTracks().forEach((t) => t.stop());
-        const full = await getBroadcastStream(next);
-        attachLocal(full);
-        replaceOutgoingTracks(full);
-        if (videoRef.current) {
-          videoRef.current.style.transform = next === "user" ? "scaleX(-1)" : "none";
-        }
-        setFacing(next);
-        setCamOn(true);
-        setMicOn(true);
-        setStatus("Vous êtes en direct");
-      } catch {
-        setError("Impossible de changer de caméra. Autorisez Caméra dans le navigateur, puis réessayez.");
+        const fallback = await getBroadcastStream(facing);
+        attachLocal(fallback);
+        replaceOutgoingTracks(fallback);
+        if (wasRecording) startRecording(fallback);
         setStatus("Diffusion en cours");
+      } catch {
+        /* leave error */
       }
+    } finally {
+      switchingRef.current = false;
+      setSwitching(false);
     }
   };
 
@@ -528,6 +558,16 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
     setCamOn(track.enabled);
   };
 
+  const handleVideoTap = () => {
+    const now = Date.now();
+    if (now - lastTapRef.current < 280) {
+      lastTapRef.current = 0;
+      onLikePulseRef.current?.();
+    } else {
+      lastTapRef.current = now;
+    }
+  };
+
   const formatTime = (s: number) => {
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
@@ -538,7 +578,20 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
 
   return (
     <div className="live-stage" style={{ position: "relative", background: "#000", overflow: "hidden", width: "100%" }}>
-      <div style={{ position: "relative", width: "100%", aspectRatio: "16 / 9", background: "#000", minHeight: typeof height === "number" ? height : 280 }}>
+      <div
+        style={{
+          position: "relative",
+          width: "100%",
+          aspectRatio: "16 / 9",
+          background: "#000",
+          minHeight: typeof height === "number" ? height : 280,
+        }}
+        onClick={handleVideoTap}
+        onDoubleClick={(e) => {
+          e.preventDefault();
+          onLikePulseRef.current?.();
+        }}
+      >
         <video
           ref={videoRef}
           autoPlay
@@ -553,11 +606,10 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
             objectFit: "cover",
             background: "#000",
             display: "block",
-            transform: isPublisher && facing === "user" ? "scaleX(-1)" : undefined,
+            transform: "none",
           }}
         />
 
-        {/* Overlay cinéma */}
         <div
           style={{
             pointerEvents: "none",
@@ -567,7 +619,6 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
           }}
         />
 
-        {/* Bandeau haut */}
         <div
           style={{
             position: "absolute",
@@ -580,25 +631,17 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
             justifyContent: "space-between",
             gap: 10,
             zIndex: 2,
+            pointerEvents: "none",
           }}
         >
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: title ? 6 : 0 }}>
               <span className="live-pulse-badge">● EN DIRECT</span>
-              {ready && (
-                <span style={chip}>
-                  {formatTime(elapsed)}
-                </span>
-              )}
-              {(isPublisher || ready) && (
-                <span style={chip}>
-                  👁 {viewers}
-                </span>
-              )}
+              {ready && <span style={chip}>{formatTime(elapsed)}</span>}
+              {(isPublisher || ready) && <span style={chip}>👁 {viewers}</span>}
+              {isPublisher && <span style={chip}>{facing === "user" ? "🤳 Avant" : "📷 Arrière"}</span>}
               {isPublisher && recStatus && (
-                <span style={{ ...chip, background: "rgba(220,38,38,0.9)" }}>
-                  ⏺ {recStatus}
-                </span>
+                <span style={{ ...chip, background: "rgba(220,38,38,0.9)" }}>⏺ {recStatus}</span>
               )}
             </div>
             {title && (
@@ -618,9 +661,6 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
               </div>
             )}
           </div>
-          {!isPublisher && (
-            <span style={{ ...chip, flexShrink: 0 }}>{displayName}</span>
-          )}
         </div>
 
         {!ready && !error && (
@@ -659,16 +699,26 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
             <div style={{ color: "#fecaca", textAlign: "center", maxWidth: 340 }}>
               <div style={{ fontSize: 28, marginBottom: 8 }}>⚠️</div>
               {error}
-              <div style={{ marginTop: 10, fontSize: 13, color: "#94a3b8", lineHeight: 1.45 }}>
-                {isPublisher
-                  ? "Autorisez Caméra + Micro, privilégiez un Wi‑Fi stable, et utilisez la caméra arrière en extérieur."
-                  : "Attendez que le diffuseur démarre, puis rafraîchissez la page."}
-              </div>
+              <button
+                type="button"
+                onClick={() => setError("")}
+                style={{
+                  marginTop: 14,
+                  border: "none",
+                  background: "rgba(255,255,255,0.15)",
+                  color: "#fff",
+                  fontWeight: 700,
+                  padding: "10px 14px",
+                  borderRadius: 10,
+                  cursor: "pointer",
+                }}
+              >
+                Fermer
+              </button>
             </div>
           </div>
         )}
 
-        {/* Contrôles diffuseur */}
         {isPublisher && ready && (
           <div
             style={{
@@ -685,9 +735,41 @@ const PlatformLiveRoom = forwardRef<PlatformLiveRoomHandle, Props>(function Plat
               zIndex: 2,
             }}
           >
-            <RoundCtrl onClick={switchCamera} label={facing === "environment" ? "Avant" : "Arrière"} icon="🔄" />
+            <RoundCtrl
+              onClick={switchCamera}
+              disabled={switching}
+              label={facing === "environment" ? "Passer en caméra avant" : "Passer en caméra arrière"}
+              icon={switching ? "…" : facing === "environment" ? "🤳" : "📷"}
+            />
             <RoundCtrl onClick={toggleMic} label={micOn ? "Micro" : "Muet"} icon={micOn ? "🎤" : "🔇"} active={!micOn} />
             <RoundCtrl onClick={toggleCam} label={camOn ? "Caméra" : "Off"} icon={camOn ? "📹" : "🚫"} active={!camOn} />
+          </div>
+        )}
+
+        {!isPublisher && ready && (
+          <div style={{ position: "absolute", right: 12, bottom: 18, zIndex: 2, display: "grid", gap: 10, justifyItems: "center" }}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onLikePulseRef.current?.();
+              }}
+              aria-label="Aimer"
+              style={{
+                width: 54,
+                height: 54,
+                borderRadius: "50%",
+                border: "none",
+                background: "rgba(15,23,42,0.55)",
+                color: "#fff",
+                fontSize: 26,
+                cursor: "pointer",
+                boxShadow: "0 4px 16px rgba(0,0,0,0.35)",
+              }}
+            >
+              ❤️
+            </button>
+            <div style={{ color: "#fff", fontSize: 11, fontWeight: 700, textShadow: "0 1px 4px #000" }}>Double-tap</div>
           </div>
         )}
       </div>
@@ -721,17 +803,24 @@ function RoundCtrl({
   label,
   icon,
   active,
+  disabled,
 }: {
   onClick: () => void;
   label: string;
   icon: string;
   active?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
       title={label}
+      disabled={disabled}
+      aria-label={label}
       style={{
         border: "none",
         background: active ? "rgba(239,68,68,0.92)" : "rgba(15,23,42,0.72)",
@@ -739,16 +828,16 @@ function RoundCtrl({
         width: 54,
         height: 54,
         borderRadius: "50%",
-        cursor: "pointer",
+        cursor: disabled ? "wait" : "pointer",
         display: "grid",
         placeItems: "center",
         fontSize: 20,
         backdropFilter: "blur(8px)",
         boxShadow: "0 4px 16px rgba(0,0,0,0.35)",
+        opacity: disabled ? 0.6 : 1,
       }}
     >
       <span aria-hidden>{icon}</span>
-      <span style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }}>{label}</span>
     </button>
   );
 }

@@ -158,8 +158,11 @@ model LiveComment {
   content   String
   userId    Int
   liveId    Int
+  replyToId Int?
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   live      Live     @relation(fields: [liveId], references: [id], onDelete: Cascade)
+  replyTo   LiveComment?  @relation("LiveCommentReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   LiveComment[] @relation("LiveCommentReplies")
   createdAt DateTime @default(now())
 
   @@map("live_comments")

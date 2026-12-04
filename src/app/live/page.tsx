@@ -48,6 +48,11 @@ function LivePageInner() {
   const [replayId, setReplayId] = useState<number | null>(null);
   const [form, setForm] = useState({ title: "", eventType: "fete", description: "" });
   const [launching, setLaunching] = useState(false);
+  const [replyTo, setReplyTo] = useState<{ id: number; name: string; content: string } | null>(null);
+  const [hearts, setHearts] = useState<{ id: number; x: number }[]>([]);
+  const [joinToasts, setJoinToasts] = useState<{ id: number; name: string }[]>([]);
+  const heartIdRef = useRef(0);
+  const toastIdRef = useRef(0);
 
   const isAdmin = (session?.user as any)?.role === "ADMIN";
 
@@ -144,6 +149,26 @@ function LivePageInner() {
     }
   };
 
+  const spawnHearts = (count = 1) => {
+    const batch = Array.from({ length: count }, () => {
+      heartIdRef.current += 1;
+      return { id: heartIdRef.current, x: 18 + Math.random() * 64 };
+    });
+    setHearts((prev) => [...prev.slice(-20), ...batch]);
+    window.setTimeout(() => {
+      setHearts((prev) => prev.filter((h) => !batch.some((b) => b.id === h.id)));
+    }, 1600);
+  };
+
+  const pushJoinToast = (name: string) => {
+    toastIdRef.current += 1;
+    const id = toastIdRef.current;
+    setJoinToasts((prev) => [...prev.slice(-4), { id, name }]);
+    window.setTimeout(() => {
+      setJoinToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  };
+
   const toggleLike = async (liveId: number) => {
     const res = await fetch(`/api/lives/${liveId}/like`, { method: "POST" });
     if (!res.ok) return;
@@ -153,16 +178,25 @@ function LivePageInner() {
     );
   };
 
+  /** Like style TikTok : cœur flottant + enregistre le like si pas encore aimé */
+  const pulseLike = async (liveId: number) => {
+    spawnHearts(3);
+    const live = lives.find((l) => l.id === liveId);
+    if (live?.likedByMe) return;
+    await toggleLike(liveId);
+  };
+
   const sendComment = async (liveId: number) => {
     if (!commentText.trim()) return;
     const res = await fetch(`/api/lives/${liveId}/comment`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: commentText }),
+      body: JSON.stringify({ content: commentText, replyToId: replyTo?.id }),
     });
     if (!res.ok) return;
     const comment = await res.json();
     setCommentText("");
+    setReplyTo(null);
     setLives((prev) =>
       prev.map((l) =>
         l.id === liveId
@@ -246,12 +280,21 @@ function LivePageInner() {
                 Fermer
               </button>
             </div>
-            <LiveEngagement
+              <LiveEngagement
               live={watchingReplay}
               commentText={commentText}
               setCommentText={setCommentText}
-              onLike={() => toggleLike(watchingReplay.id)}
+              onLike={() => pulseLike(watchingReplay.id)}
               onComment={() => sendComment(watchingReplay.id)}
+              onReply={(c) =>
+                setReplyTo({
+                  id: c.id,
+                  name: `${c.user?.prenom || ""} ${c.user?.nom || ""}`.trim() || "Membre",
+                  content: c.content,
+                })
+              }
+              replyTo={replyTo}
+              onCancelReply={() => setReplyTo(null)}
               userPhoto={session?.user?.image}
               userName={session?.user?.name || "U"}
               commentsEndRef={commentsEndRef}
@@ -271,7 +314,54 @@ function LivePageInner() {
                   isPublisher={!!(isAdmin && publishMode)}
                   record={!!(isAdmin && publishMode)}
                   title={active.title}
+                  onViewerJoin={({ name }) => pushJoinToast(name)}
+                  onLikePulse={() => pulseLike(active.id)}
                 />
+                {/* Cœurs TikTok */}
+                <div style={{ pointerEvents: "none", position: "absolute", inset: 0, overflow: "hidden", zIndex: 5 }}>
+                  {hearts.map((h) => (
+                    <span
+                      key={h.id}
+                      className="live-float-heart"
+                      style={{ left: `${h.x}%` }}
+                    >
+                      ❤️
+                    </span>
+                  ))}
+                </div>
+                {/* Toasts « X suit votre live » */}
+                {isAdmin && publishMode && joinToasts.length > 0 && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: 12,
+                      bottom: 78,
+                      zIndex: 6,
+                      display: "grid",
+                      gap: 8,
+                      maxWidth: "80%",
+                    }}
+                  >
+                    {joinToasts.map((t) => (
+                      <div
+                        key={t.id}
+                        className="live-join-toast"
+                        style={{
+                          background: "rgba(15,23,42,0.88)",
+                          color: "#fff",
+                          borderRadius: 12,
+                          padding: "10px 12px",
+                          fontSize: 13,
+                          fontWeight: 700,
+                          boxShadow: "0 8px 24px rgba(0,0,0,0.35)",
+                          border: "1px solid rgba(255,255,255,0.12)",
+                        }}
+                      >
+                        👀 <strong>{t.name}</strong> suit votre live
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {isAdmin && (
                   <div style={adminBar}>
                     <span style={{ fontSize: 13, color: "#cbd5e1" }}>{liveEventLabel(active.eventType)}</span>
@@ -293,8 +383,17 @@ function LivePageInner() {
                 live={active}
                 commentText={commentText}
                 setCommentText={setCommentText}
-                onLike={() => toggleLike(active.id)}
+                onLike={() => pulseLike(active.id)}
                 onComment={() => sendComment(active.id)}
+                onReply={(c) =>
+                  setReplyTo({
+                    id: c.id,
+                    name: `${c.user?.prenom || ""} ${c.user?.nom || ""}`.trim() || "Membre",
+                    content: c.content,
+                  })
+                }
+                replyTo={replyTo}
+                onCancelReply={() => setReplyTo(null)}
                 userPhoto={session?.user?.image}
                 userName={session?.user?.name || "U"}
                 commentsEndRef={commentsEndRef}
@@ -443,6 +542,9 @@ function LiveEngagement({
   setCommentText,
   onLike,
   onComment,
+  onReply,
+  replyTo,
+  onCancelReply,
   userPhoto,
   userName,
   commentsEndRef,
@@ -455,6 +557,9 @@ function LiveEngagement({
   setCommentText: (v: string) => void;
   onLike: () => void;
   onComment: () => void;
+  onReply?: (c: any) => void;
+  replyTo?: { id: number; name: string; content: string } | null;
+  onCancelReply?: () => void;
   userPhoto?: string | null;
   userName: string;
   commentsEndRef: React.RefObject<HTMLDivElement | null>;
@@ -464,6 +569,26 @@ function LiveEngagement({
 }) {
   return (
     <div style={{ padding: "14px 16px 16px", borderTop: "1px solid rgba(255,255,255,0.08)", background: "#111827" }}>
+      <style>{`
+        @keyframes live-heart-rise {
+          0% { opacity: 0; transform: translateY(20px) scale(0.6); }
+          15% { opacity: 1; transform: translateY(0) scale(1.15); }
+          100% { opacity: 0; transform: translateY(-120px) scale(1); }
+        }
+        .live-float-heart {
+          position: absolute;
+          bottom: 22%;
+          font-size: 28px;
+          animation: live-heart-rise 1.5s ease-out forwards;
+          filter: drop-shadow(0 4px 8px rgba(0,0,0,0.35));
+        }
+        @keyframes live-join-in {
+          from { opacity: 0; transform: translateY(8px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        .live-join-toast { animation: live-join-in 0.25s ease; }
+      `}</style>
+
       {(heading || description) && (
         <div style={{ marginBottom: 12 }}>
           {heading && <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 4 }}>{heading}</div>}
@@ -478,11 +603,11 @@ function LiveEngagement({
           onClick={onLike}
           style={{
             ...pillBtn,
-            background: live.likedByMe ? "rgba(59,130,246,0.25)" : "rgba(255,255,255,0.08)",
-            color: live.likedByMe ? "#93c5fd" : "#e2e8f0",
+            background: live.likedByMe ? "rgba(244,63,94,0.28)" : "rgba(255,255,255,0.08)",
+            color: live.likedByMe ? "#fda4af" : "#e2e8f0",
           }}
         >
-          {live.likedByMe ? "💙" : "👍"} {live.likesCount || 0}
+          ❤️ {live.likesCount || 0}
         </button>
         <span style={{ ...pillBtn, cursor: "default" }}>💬 {live.commentsCount || live.comments?.length || 0}</span>
       </div>
@@ -491,7 +616,7 @@ function LiveEngagement({
         style={{
           display: "grid",
           gap: 8,
-          maxHeight: 220,
+          maxHeight: 240,
           overflowY: "auto",
           marginBottom: 12,
           paddingRight: 4,
@@ -515,12 +640,76 @@ function LiveEngagement({
               <strong style={{ fontSize: 13, color: "#f8fafc" }}>
                 {c.user?.prenom} {c.user?.nom}
               </strong>
+              {c.replyTo && (
+                <div
+                  style={{
+                    marginTop: 4,
+                    marginBottom: 4,
+                    padding: "6px 8px",
+                    borderLeft: "3px solid #f87171",
+                    background: "rgba(0,0,0,0.25)",
+                    borderRadius: 8,
+                    fontSize: 12,
+                    color: "#94a3b8",
+                  }}
+                >
+                  <strong style={{ color: "#fda4af" }}>
+                    {c.replyTo.user?.prenom} {c.replyTo.user?.nom}
+                  </strong>
+                  <div style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.replyTo.content}</div>
+                </div>
+              )}
               <div style={{ fontSize: 14, marginTop: 2, color: "#e2e8f0", lineHeight: 1.4 }}>{c.content}</div>
+              {onReply && (
+                <button
+                  type="button"
+                  onClick={() => onReply(c)}
+                  style={{
+                    marginTop: 6,
+                    border: "none",
+                    background: "transparent",
+                    color: "#94a3b8",
+                    fontWeight: 700,
+                    fontSize: 12,
+                    cursor: "pointer",
+                    padding: 0,
+                  }}
+                >
+                  Répondre
+                </button>
+              )}
             </div>
           </div>
         ))}
         <div ref={commentsEndRef} />
       </div>
+
+      {replyTo && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            marginBottom: 8,
+            padding: "8px 10px",
+            borderRadius: 12,
+            background: "rgba(248,113,113,0.12)",
+            border: "1px solid rgba(248,113,113,0.35)",
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0, fontSize: 12, color: "#fecaca" }}>
+            Réponse à <strong>{replyTo.name}</strong> :{" "}
+            <span style={{ color: "#e2e8f0" }}>{replyTo.content.slice(0, 60)}{replyTo.content.length > 60 ? "…" : ""}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onCancelReply}
+            style={{ border: "none", background: "transparent", color: "#fff", fontWeight: 800, cursor: "pointer" }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       <div
         style={{
@@ -539,7 +728,7 @@ function LiveEngagement({
           value={commentText}
           onChange={(e) => setCommentText(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && onComment()}
-          placeholder="Commenter…"
+          placeholder={replyTo ? `Répondre à ${replyTo.name}…` : "Commenter…"}
           style={{
             flex: 1,
             minWidth: 0,

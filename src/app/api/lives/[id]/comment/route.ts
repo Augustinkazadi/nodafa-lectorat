@@ -17,6 +17,13 @@ export async function GET(_req: Request, props: { params: Promise<{ id: string }
       orderBy: { createdAt: "asc" },
       include: {
         user: { select: { id: true, prenom: true, nom: true, photo: true } },
+        replyTo: {
+          select: {
+            id: true,
+            content: true,
+            user: { select: { id: true, prenom: true, nom: true } },
+          },
+        },
       },
     });
     return NextResponse.json(comments);
@@ -41,13 +48,30 @@ export async function POST(req: Request, props: { params: Promise<{ id: string }
     const content = String(body.content || "").trim();
     if (!content) return NextResponse.json({ message: "Commentaire vide" }, { status: 400 });
 
+    const replyToId = body.replyToId ? parseInt(String(body.replyToId), 10) : null;
+    if (replyToId != null && Number.isNaN(replyToId)) {
+      return NextResponse.json({ message: "Réponse invalide" }, { status: 400 });
+    }
+
     const live = await prisma.live.findUnique({ where: { id: liveId } });
     if (!live) return NextResponse.json({ message: "Diffusion introuvable" }, { status: 404 });
 
+    if (replyToId) {
+      const parent = await prisma.liveComment.findFirst({ where: { id: replyToId, liveId } });
+      if (!parent) return NextResponse.json({ message: "Commentaire parent introuvable" }, { status: 404 });
+    }
+
     const comment = await prisma.liveComment.create({
-      data: { content, liveId, userId },
+      data: { content, liveId, userId, replyToId: replyToId || undefined },
       include: {
         user: { select: { id: true, prenom: true, nom: true, photo: true } },
+        replyTo: {
+          select: {
+            id: true,
+            content: true,
+            user: { select: { id: true, prenom: true, nom: true } },
+          },
+        },
       },
     });
 

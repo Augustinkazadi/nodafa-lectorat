@@ -23,6 +23,13 @@ export async function GET() {
           orderBy: { createdAt: "asc" },
           include: {
             user: { select: { id: true, prenom: true, nom: true, photo: true } },
+            replyTo: {
+              select: {
+                id: true,
+                content: true,
+                user: { select: { id: true, prenom: true, nom: true } },
+              },
+            },
           },
         },
         _count: { select: { likes: true, comments: true } },
