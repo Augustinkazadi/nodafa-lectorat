@@ -51,8 +51,14 @@ function LivePageInner() {
   const [replyTo, setReplyTo] = useState<{ id: number; name: string; content: string } | null>(null);
   const [hearts, setHearts] = useState<{ id: number; x: number }[]>([]);
   const [joinToasts, setJoinToasts] = useState<{ id: number; name: string }[]>([]);
+  const [floatComments, setFloatComments] = useState<
+    { key: number; id: number; name: string; text: string; photo?: string | null }[]
+  >([]);
   const heartIdRef = useRef(0);
   const toastIdRef = useRef(0);
+  const floatKeyRef = useRef(0);
+  const seenCommentIdsRef = useRef<Set<number>>(new Set());
+  const commentsBootstrappedRef = useRef(false);
 
   const isAdmin = (session?.user as any)?.role === "ADMIN";
 
@@ -93,6 +99,37 @@ function LivePageInner() {
   useEffect(() => {
     commentsEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [focusLive?.comments?.length]);
+
+  // Commentaires flottants sur la vidéo (nouveaux messages uniquement)
+  useEffect(() => {
+    if (!active?.isActive) {
+      seenCommentIdsRef.current = new Set();
+      commentsBootstrappedRef.current = false;
+      setFloatComments([]);
+      return;
+    }
+    const list = active.comments || [];
+    if (!commentsBootstrappedRef.current) {
+      list.forEach((c: any) => seenCommentIdsRef.current.add(c.id));
+      commentsBootstrappedRef.current = true;
+      return;
+    }
+    const fresh = list.filter((c: any) => !seenCommentIdsRef.current.has(c.id));
+    if (!fresh.length) return;
+    fresh.forEach((c: any) => {
+      seenCommentIdsRef.current.add(c.id);
+      floatKeyRef.current += 1;
+      const key = floatKeyRef.current;
+      const name = `${c.user?.prenom || ""} ${c.user?.nom || ""}`.trim() || "Membre";
+      setFloatComments((prev) => [
+        ...prev.slice(-7),
+        { key, id: c.id, name, text: c.content, photo: c.user?.photo || null },
+      ]);
+      window.setTimeout(() => {
+        setFloatComments((prev) => prev.filter((f) => f.key !== key));
+      }, 5500);
+    });
+  }, [active?.id, active?.isActive, active?.comments]);
 
   const loadLives = async () => {
     try {
@@ -317,14 +354,39 @@ function LivePageInner() {
                   onViewerJoin={({ name }) => pushJoinToast(name)}
                   onLikePulse={() => pulseLike(active.id)}
                 />
-                {/* Cœurs TikTok */}
+                {/* Commentaires flottants + cœurs */}
                 <div style={{ pointerEvents: "none", position: "absolute", inset: 0, overflow: "hidden", zIndex: 5 }}>
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: 10,
+                      right: 72,
+                      bottom: isAdmin ? 88 : 56,
+                      display: "flex",
+                      flexDirection: "column",
+                      justifyContent: "flex-end",
+                      gap: 8,
+                      maxHeight: "46%",
+                    }}
+                  >
+                    {floatComments.map((f) => (
+                      <div key={f.key} className="live-float-comment">
+                        {f.photo ? (
+                          <img src={f.photo} alt="" className="live-float-comment__avatar" />
+                        ) : (
+                          <span className="live-float-comment__avatar live-float-comment__avatar--fallback">
+                            {f.name.charAt(0).toUpperCase()}
+                          </span>
+                        )}
+                        <div className="live-float-comment__bubble">
+                          <strong>{f.name}</strong>
+                          <span>{f.text}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                   {hearts.map((h) => (
-                    <span
-                      key={h.id}
-                      className="live-float-heart"
-                      style={{ left: `${h.x}%` }}
-                    >
+                    <span key={h.id} className="live-float-heart" style={{ left: `${h.x}%` }}>
                       ❤️
                     </span>
                   ))}
@@ -335,7 +397,7 @@ function LivePageInner() {
                     style={{
                       position: "absolute",
                       left: 12,
-                      bottom: 78,
+                      top: 64,
                       zIndex: 6,
                       display: "grid",
                       gap: 8,
@@ -587,6 +649,58 @@ function LiveEngagement({
           to { opacity: 1; transform: translateY(0); }
         }
         .live-join-toast { animation: live-join-in 0.25s ease; }
+        @keyframes live-comment-float {
+          0% { opacity: 0; transform: translateY(18px) scale(0.96); }
+          12% { opacity: 1; transform: translateY(0) scale(1); }
+          75% { opacity: 1; transform: translateY(-8px); }
+          100% { opacity: 0; transform: translateY(-28px); }
+        }
+        .live-float-comment {
+          display: flex;
+          align-items: flex-end;
+          gap: 8px;
+          max-width: 100%;
+          animation: live-comment-float 5.2s ease-out forwards;
+        }
+        .live-float-comment__avatar {
+          width: 28px;
+          height: 28px;
+          border-radius: 50%;
+          object-fit: cover;
+          flex-shrink: 0;
+          border: 1.5px solid rgba(255,255,255,0.55);
+        }
+        .live-float-comment__avatar--fallback {
+          display: grid;
+          place-items: center;
+          background: #2563eb;
+          color: #fff;
+          font-size: 12px;
+          font-weight: 800;
+        }
+        .live-float-comment__bubble {
+          min-width: 0;
+          background: rgba(15, 23, 42, 0.72);
+          color: #fff;
+          border-radius: 14px;
+          padding: 7px 11px;
+          backdrop-filter: blur(8px);
+          border: 1px solid rgba(255,255,255,0.12);
+          box-shadow: 0 6px 18px rgba(0,0,0,0.28);
+        }
+        .live-float-comment__bubble strong {
+          display: block;
+          font-size: 12px;
+          font-weight: 800;
+          color: #fda4af;
+          margin-bottom: 2px;
+        }
+        .live-float-comment__bubble span {
+          display: block;
+          font-size: 13px;
+          line-height: 1.35;
+          word-break: break-word;
+        }
       `}</style>
 
       {(heading || description) && (
